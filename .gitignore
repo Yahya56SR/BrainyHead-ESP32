@@ -1,0 +1,15 @@
+.pio
+.vscode/
+*.mp3
+*.mp4
+*.wav
+*.jpg
+*.png
+*.gif
+*.exe
+*.dll
+*.class
+*.o
+*.obj
+*.log
+*.tmp
