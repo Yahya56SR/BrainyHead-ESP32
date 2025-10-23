@@ -1,9 +1,0 @@
-groq
-SpeechRecognition
-opencv-python
-pyserial
-pyttsx3
-fastapi
-uvicorn[standard]
-websockets
-pydub
