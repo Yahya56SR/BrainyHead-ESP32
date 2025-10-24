@@ -7,6 +7,7 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <Audio.h>
+#include <U8g2lib.h>
 
 // ===== Pins =====
 #define OLED_SDA_PIN 21
@@ -18,6 +19,9 @@
 #define SERVO_XY_PIN 18
 #define SERVO_XZ_PIN 19
 #define SERVO_YZ_PIN 23
+#define JOYSTICK_VERT 34
+#define JOYSTICK_HORZ 35
+#define JOYSTICK_SW 32
 // #define I2S_DOUT 25
 // #define I2S_BCLK 33         // 27
 // #define I2S_LRC 32          // 26
@@ -33,17 +37,44 @@ uint8_t audioBuf[AUDIO_BUF_SIZE];
 Servo neckXY, neckXZ, neckYZ;
 
 // ===== WiFi credentials =====
-const char* ssid = "Wokwi-GUEST";
+const char* ssid = "";
 const char* password = "";
 
 // ===== Audio object =====
 Audio audio;
+
+// ===== WiFi setup mode =====
+bool wifiSetupMode = false;
+
+enum WiFiSetupState {
+    SCANNING,
+    SELECTING_NETWORK,
+    ENTERING_PASSWORD,
+    CONNECTING,
+    ERROR_RETRY,
+    NO_NETWORKS
+};
+
+WiFiSetupState wifiState = SCANNING;
+
+String networks[20];
+int networkCount = 0;
+int selectedNetwork = 0;
+String passwordInput = "";
+int passwordIndex = 0;
+String charset = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+-=[]{}|;':\",./<>?`~ ";
+int charsetIndex = 0;
 
 // ===== Setup =====
 void setup()
 {
     Serial.begin(230400); // USB debug
     Serial2.begin(230400, SERIAL_8N1, CAM_RX_PIN, CAM_TX_PIN);
+
+    // Joystick init
+    pinMode(JOYSTICK_VERT, INPUT);
+    pinMode(JOYSTICK_HORZ, INPUT);
+    pinMode(JOYSTICK_SW, INPUT_PULLUP);
 
     // OLED init
     Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
@@ -63,12 +94,22 @@ void setup()
 
     // WiFi init
     WiFi.begin(ssid, password);
-    while (WiFi.status() != WL_CONNECTED)
+    int attempts = 0;
+    while (WiFi.status() != WL_CONNECTED && attempts < 10)
     {
         delay(1000);
         Serial.println("Connecting to WiFi...");
+        attempts++;
     }
-    Serial.println("WiFi connected.");
+    if (WiFi.status() == WL_CONNECTED)
+    {
+        Serial.println("WiFi connected.");
+    }
+    else
+    {
+        Serial.println("WiFi connection failed. Entering setup mode.");
+        wifiSetupMode = true;
+    }
 
     // I2S init
     // audio.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
@@ -217,16 +258,165 @@ void handleSayCommand(const String &cmd)
     delay(delayTime);
 }
 
+// ===== WiFi Setup Handler =====
+void handleWifiSetup() {
+    static unsigned long lastUpdate = 0;
+    if (millis() - lastUpdate < 200) return; // Update every 200ms
+    lastUpdate = millis();
+
+    switch (wifiState) {
+        case SCANNING: {
+            u8g2.clearBuffer();
+            u8g2.setFont(u8g2_font_6x10_tf);
+            u8g2.drawStr(0, 10, "Scanning WiFi...");
+            u8g2.sendBuffer();
+
+            networkCount = WiFi.scanNetworks();
+            if (networkCount == 0) {
+                wifiState = NO_NETWORKS;
+            } else {
+                for (int i = 0; i < networkCount; i++) {
+                    networks[i] = WiFi.SSID(i);
+                    if (WiFi.encryptionType(i) != WIFI_AUTH_OPEN) {
+                        networks[i] += " (P)";
+                    } else {
+                        networks[i] += " (O)";
+                    }
+                }
+                wifiState = SELECTING_NETWORK;
+            }
+            break;
+        }
+        case SELECTING_NETWORK: {
+            u8g2.clearBuffer();
+            u8g2.setFont(u8g2_font_6x10_tf);
+            for (int i = 0; i < min(4, networkCount); i++) {
+                int index = selectedNetwork + i;
+                if (index < networkCount) {
+                    String line = (i == 0 ? "> " : "  ") + networks[index];
+                    u8g2.drawStr(0, 10 + i * 10, line.c_str());
+                }
+            }
+            u8g2.sendBuffer();
+
+            int vert = analogRead(JOYSTICK_VERT);
+            if (vert > 3000) { // up
+                selectedNetwork--;
+                if (selectedNetwork < 0) selectedNetwork = networkCount - 1;
+            } else if (vert < 1000) { // down
+                selectedNetwork++;
+                if (selectedNetwork >= networkCount) selectedNetwork = 0;
+            }
+
+            if (digitalRead(JOYSTICK_SW) == LOW) { // select
+                String ssid = WiFi.SSID(selectedNetwork);
+                if (WiFi.encryptionType(selectedNetwork) != WIFI_AUTH_OPEN) {
+                    wifiState = ENTERING_PASSWORD;
+                    passwordInput = "";
+                    passwordIndex = 0;
+                    charsetIndex = 0;
+                } else {
+                    WiFi.begin(ssid.c_str(), "");
+                    wifiState = CONNECTING;
+                }
+            }
+            break;
+        }
+        case ENTERING_PASSWORD: {
+            u8g2.clearBuffer();
+            u8g2.setFont(u8g2_font_6x10_tf);
+            u8g2.drawStr(0, 10, "Enter Password:");
+            String displayPass = "";
+            for (int i = 0; i < passwordInput.length(); i++) displayPass += "*";
+            displayPass += charset[charsetIndex];
+            u8g2.drawStr(0, 20, displayPass.c_str());
+            u8g2.sendBuffer();
+
+            int horz = analogRead(JOYSTICK_HORZ);
+            if (horz > 3000) { // right
+                charsetIndex++;
+                if (charsetIndex >= charset.length()) charsetIndex = 0;
+            } else if (horz < 1000) { // left
+                charsetIndex--;
+                if (charsetIndex < 0) charsetIndex = charset.length() - 1;
+            }
+
+            int vert = analogRead(JOYSTICK_VERT);
+            if (vert > 3000) { // up, add char
+                passwordInput += charset[charsetIndex];
+                passwordIndex = passwordInput.length();
+            } else if (vert < 1000) { // down, backspace
+                if (passwordInput.length() > 0) {
+                    passwordInput.remove(passwordInput.length() - 1);
+                    passwordIndex = passwordInput.length();
+                }
+            }
+
+            if (digitalRead(JOYSTICK_SW) == LOW) { // enter
+                WiFi.begin(WiFi.SSID(selectedNetwork).c_str(), passwordInput.c_str());
+                wifiState = CONNECTING;
+            }
+            break;
+        }
+        case CONNECTING: {
+            static unsigned long connectStart = 0;
+            if (connectStart == 0) connectStart = millis();
+
+            u8g2.clearBuffer();
+            u8g2.setFont(u8g2_font_6x10_tf);
+            u8g2.drawStr(0, 10, "Connecting...");
+            u8g2.sendBuffer();
+
+            if (WiFi.status() == WL_CONNECTED) {
+                wifiSetupMode = false;
+                Serial.println("WiFi connected.");
+                connectStart = 0;
+            } else if (WiFi.status() == WL_CONNECT_FAILED || WiFi.status() == WL_NO_SSID_AVAIL || millis() - connectStart > 10000) {
+                wifiState = ERROR_RETRY;
+                connectStart = 0;
+            }
+            break;
+        }
+        case ERROR_RETRY: {
+            u8g2.clearBuffer();
+            u8g2.setFont(u8g2_font_6x10_tf);
+            u8g2.drawStr(0, 10, "Incorrect Password");
+            u8g2.drawStr(0, 20, "Retry?");
+            u8g2.sendBuffer();
+
+            if (digitalRead(JOYSTICK_SW) == LOW) {
+                wifiState = ENTERING_PASSWORD;
+            }
+            break;
+        }
+        case NO_NETWORKS: {
+            u8g2.clearBuffer();
+            u8g2.setFont(u8g2_font_6x10_tf);
+            u8g2.drawStr(0, 10, "Wi-Fi connection required!");
+            u8g2.drawStr(0, 20, "No Available WiFi in this zone");
+            u8g2.sendBuffer();
+            break;
+        }
+    }
+}
+
 // ===== Loop =====
 void loop()
 {
-    // Update OLED eyes
-    face->Update();
     audio.loop();
 
-    // Handle incoming commands
-    if (Serial2.available())
+    if (wifiSetupMode)
     {
+        handleWifiSetup();
+    }
+    else
+    {
+        // Update OLED eyes
+        face->Update();
+
+        // Handle incoming commands
+        if (Serial2.available())
+        {
         String cmd = Serial2.readStringUntil('\n');
         cmd.trim();
         // remove literal EOL sequences like "\n" or "\r" that may be encoded in the input
@@ -305,10 +495,10 @@ void loop()
         {
             handleBlinkCommand(cmd);
         }
-    }
+        }
 
-    if (Serial.available())
-    {
+        if (Serial.available())
+        {
         String cmd = Serial.readStringUntil('\n');
         cmd.trim();
 
@@ -377,6 +567,7 @@ void loop()
         else if (cmd == "blink")
         {
             handleBlinkCommand(cmd);
+        }
         }
     }
 }
