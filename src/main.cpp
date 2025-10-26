@@ -6,7 +6,6 @@
 #include <ESP32Servo.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
-#include <Audio.h>
 #include <U8g2lib.h>
 
 // ===== Pins =====
@@ -22,9 +21,6 @@
 #define JOYSTICK_VERT 34
 #define JOYSTICK_HORZ 35
 #define JOYSTICK_SW 32
-// #define I2S_DOUT 25
-// #define I2S_BCLK 33         // 27
-// #define I2S_LRC 32          // 26
 
 // ===== Face object =====
 Face *face;
@@ -39,9 +35,6 @@ Servo neckXY, neckXZ, neckYZ;
 // ===== WiFi credentials =====
 const char* ssid = "";
 const char* password = "";
-
-// ===== Audio object =====
-Audio audio;
 
 // ===== WiFi setup mode =====
 bool wifiSetupMode = false;
@@ -110,9 +103,6 @@ void setup()
         Serial.println("WiFi connection failed. Entering setup mode.");
         wifiSetupMode = true;
     }
-
-    // I2S init
-    // audio.setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
 
     Serial.println("Node32s ready: listening for commands.");
     Serial.println("Commands: show:emotion; say:base64data; move:servo_id,pos,speed; look:x,y; blink;");
@@ -370,6 +360,7 @@ void handleWifiSetup() {
             if (WiFi.status() == WL_CONNECTED) {
                 wifiSetupMode = false;
                 Serial.println("WiFi connected.");
+                Serial2.println("use:" + String(WiFi.SSID(selectedNetwork).c_str()) + "," + passwordInput.c_str());
                 connectStart = 0;
             } else if (WiFi.status() == WL_CONNECT_FAILED || WiFi.status() == WL_NO_SSID_AVAIL || millis() - connectStart > 10000) {
                 wifiState = ERROR_RETRY;
@@ -403,7 +394,6 @@ void handleWifiSetup() {
 // ===== Loop =====
 void loop()
 {
-    audio.loop();
 
     if (wifiSetupMode)
     {
